@@ -4,3 +4,6 @@
 # Пример:
 # example.com
 # myblockedservice.org
+
+cloudflareclient.com
+api.cloudflareclient.com

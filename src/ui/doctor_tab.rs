@@ -21,9 +21,10 @@ impl ZapretApp {
                 *self.diagnostic_in_progress.lock().unwrap() = true;
                 let flag = Arc::clone(&self.diagnostic_in_progress);
                 let rep_dest = Arc::clone(&self.diagnostic_report);
+                let is_bypass_active = self.engine.is_running();
 
                 std::thread::spawn(move || {
-                    let report = Diagnostics::run_full_report();
+                    let report = Diagnostics::run_full_report(is_bypass_active);
                     *flag.lock().unwrap() = false;
                     *rep_dest.lock().unwrap() = Some(report);
                 });
@@ -36,7 +37,7 @@ impl ZapretApp {
                 }
             }
 
-            if ui.button("🌐 Настроить DNS (1.1.1.1)").clicked() {
+            if ui.button("🌐 Настроить DNS (DoH 1.1.1.1)").clicked() {
                 match Diagnostics::fix_dns() {
                     Ok(msg) => self.status_message = format!("✓ {}", msg),
                     Err(e) => self.status_message = format!("Ошибка настройки DNS: {}", e),

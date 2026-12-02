@@ -154,12 +154,9 @@ impl eframe::App for ZapretApp {
 
         // Обработка клика по иконке в трее: только двойной клик ЛКМ открывает окно
         while let Ok(event) = tray_icon::TrayIconEvent::receiver().try_recv() {
-            match event {
-                tray_icon::TrayIconEvent::DoubleClick { button: tray_icon::MouseButton::Left, .. } => {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                }
-                _ => {}
+            if let tray_icon::TrayIconEvent::DoubleClick { button: tray_icon::MouseButton::Left, .. } = event {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             }
         }
 
@@ -206,7 +203,7 @@ impl eframe::App for ZapretApp {
         ui.add_space(4.0);
 
         // Вычисляем высоту под контент с резервом под нижнюю панель статуса
-        let footer_height = 28.0;
+        let footer_height = 36.0;
         let content_height = (ui.available_height() - footer_height).max(100.0);
 
         // Основной контент со скроллом

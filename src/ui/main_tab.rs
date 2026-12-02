@@ -120,7 +120,7 @@ impl ZapretApp {
 
         // Блок выбора режима работы
         card_frame(ui, |ui| {
-            ui.label(RichText::new("⚙️ Выбор режима работы:").strong().size(14.0));
+            ui.label(RichText::new("⚙️ Выбор режима работы Zapret2 (DPI Bypass):").strong().size(14.0));
             ui.add_space(6.0);
 
             let mut current = self.engine.current_preset();
@@ -216,5 +216,7 @@ impl ZapretApp {
                     .size(11.0),
             );
         });
+
+        ui.add_space(16.0);
     }
 }

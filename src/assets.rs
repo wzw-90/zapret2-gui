@@ -64,6 +64,7 @@ pub fn resolve_working_directory() -> PathBuf {
     
     // 1. If bin/winws2.exe and config/zapret2.conf exist next to the executable, use local portable folder
     if exe_dir.join("bin").join("winws2.exe").exists() && exe_dir.join("config").join("zapret2.conf").exists() {
+        unpack_embedded_assets(&exe_dir);
         return exe_dir;
     }
 

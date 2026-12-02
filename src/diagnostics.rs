@@ -106,9 +106,7 @@ impl Diagnostics {
             .args(["-NoProfile", "-Command", lso_cmd])
             .output()
         {
-            if String::from_utf8_lossy(&output.stdout).to_lowercase().contains("true") {
-                lso_enabled = true;
-            }
+            lso_enabled = String::from_utf8_lossy(&output.stdout).to_lowercase().contains("true");
         }
 
         // Список активных адаптеров
@@ -145,6 +143,21 @@ impl Diagnostics {
     pub fn fix_dns() -> Result<String, String> {
         #[cfg(target_os = "windows")]
         {
+            // Шаг 1: Регистрируем DoH (DNS over HTTPS) шаблоны для Cloudflare и Google
+            // Это позволяет Windows автоматически шифровать DNS-запросы, обходя перехват провайдером
+            let doh_cmds = [
+                "netsh dns add encryption server=1.1.1.1 dohtemplate=https://cloudflare-dns.com/dns-query autoupgrade=yes udpfallback=no",
+                "netsh dns add encryption server=8.8.8.8 dohtemplate=https://dns.google/dns-query autoupgrade=yes udpfallback=no",
+                "netsh dns add encryption server=1.0.0.1 dohtemplate=https://cloudflare-dns.com/dns-query autoupgrade=yes udpfallback=no",
+                "netsh dns add encryption server=8.8.4.4 dohtemplate=https://dns.google/dns-query autoupgrade=yes udpfallback=no",
+            ];
+            for cmd in &doh_cmds {
+                let _ = silent_command("cmd")
+                    .args(["/c", cmd])
+                    .output();
+            }
+
+            // Шаг 2: Устанавливаем DNS-серверы и отключаем IPv6 на физических адаптерах
             let ps_cmd = "Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -notmatch 'Virtual|Loopback|TAP|TUN|Happ' } | ForEach-Object { Set-DnsClientServerAddress -InterfaceIndex $_.InterfaceIndex -ServerAddresses ('1.1.1.1', '8.8.8.8') -ErrorAction SilentlyContinue; Disable-NetAdapterBinding -Name $_.Name -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue }; Clear-DnsClientCache";
             let output = silent_command("powershell")
                 .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd])
@@ -152,7 +165,7 @@ impl Diagnostics {
                 .map_err(|e| e.to_string())?;
 
             if output.status.success() {
-                Ok("Надежные DNS (1.1.1.1 и 8.8.8.8) установлены, сбои IPv6 устранены, кэш DNS очищен!".to_string())
+                Ok("DNS over HTTPS (DoH) включён! DNS 1.1.1.1 + 8.8.8.8 установлены, IPv6 отключён, кэш очищен.".to_string())
             } else {
                 Err(String::from_utf8_lossy(&output.stderr).to_string())
             }
@@ -228,7 +241,7 @@ impl Diagnostics {
         }
     }
 
-    pub fn run_full_report() -> DiagnosticReport {
+    pub fn run_full_report(is_bypass_active: bool) -> DiagnosticReport {
         let is_admin = Self::is_admin();
         let (os_name, architecture, is_arm64, is_win7_or_8, win7_sha2_ok) = Self::detect_os_and_arch();
         let hvci_active = Self::check_hvci();
@@ -238,10 +251,10 @@ impl Diagnostics {
         let (system_proxy_active, system_proxy_server) = Self::check_system_proxy();
 
         // Тест доступности YouTube
-        let (youtube_status, youtube_latency_ms) = Self::test_http("https://www.youtube.com");
+        let (youtube_status, youtube_latency_ms) = Self::test_http("https://www.youtube.com", is_bypass_active);
 
         // Тест доступности Discord
-        let (discord_status, discord_latency_ms) = Self::test_http("https://discord.com");
+        let (discord_status, discord_latency_ms) = Self::test_http("https://discord.com", is_bypass_active);
 
         DiagnosticReport {
             is_admin,
@@ -302,7 +315,7 @@ impl Diagnostics {
         Ok(())
     }
 
-    fn test_http(url: &str) -> (String, Option<u128>) {
+    fn test_http(url: &str, is_bypass_active: bool) -> (String, Option<u128>) {
         let start = Instant::now();
         let config = ureq::config::Config::builder()
             .timeout_global(Some(std::time::Duration::from_secs(7)))
@@ -318,15 +331,100 @@ impl Diagnostics {
             Err(e) => {
                 let ms = start.elapsed().as_millis();
                 let err_str = e.to_string();
-                let status = if err_str.contains("11001") || err_str.contains("неизвестен") || err_str.contains("not found") {
-                    format!("Сбой DNS (хост не найден, 11001)")
+                if err_str.contains("11001") || err_str.contains("неизвестен") || err_str.contains("not found") {
+                    // Системный DNS заблокирован провайдером — пробуем DoH fallback
+                    if let Some(result) = Self::test_http_with_doh_fallback(url, is_bypass_active) {
+                        return result;
+                    }
+                    // DoH тоже не помог
+                    ("Сбой DNS (хост не найден — провайдер блокирует DNS, нажмите «Настроить DNS»)".to_string(), Some(ms))
                 } else if err_str.contains("timeout") {
-                    format!("Блокировка ТСПУ (таймаут 7 сек — запустите обход на Главной)")
+                    let status = if is_bypass_active {
+                        "Таймаут при активном обходе (ТСПУ блокирует — попробуйте другой режим или перезапустите обход)".to_string()
+                    } else {
+                        "Блокировка ТСПУ (таймаут 7 сек — запустите обход на Главной)".to_string()
+                    };
+                    (status, Some(ms))
                 } else {
-                    format!("Сбой: {}", err_str)
-                };
-                (status, Some(ms))
+                    (format!("Сбой: {}", err_str), Some(ms))
+                }
             }
         }
+    }
+
+    /// Резолвим хост через Cloudflare DoH (DNS over HTTPS) и пробуем подключиться по IP
+    fn test_http_with_doh_fallback(url: &str, is_bypass_active: bool) -> Option<(String, Option<u128>)> {
+        // Простой парсинг хоста из URL без внешних зависимостей
+        let after_scheme = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+        let host = after_scheme.split('/').next().unwrap_or(after_scheme);
+        let scheme = if url.starts_with("https") { "https" } else { "http" };
+        // Запрос к Cloudflare DoH
+        let doh_url = format!("https://1.1.1.1/dns-query?name={}&type=A", host);
+        let config = ureq::config::Config::builder()
+            .timeout_global(Some(std::time::Duration::from_secs(5)))
+            .build();
+        let doh_agent = ureq::Agent::new_with_config(config);
+
+        let mut doh_resp = doh_agent.get(&doh_url)
+            .header("Accept", "application/dns-json")
+            .call()
+            .ok()?;
+
+        let body = doh_resp.body_mut().read_to_string().ok()?;
+
+        // Простой парсинг JSON — ищем IP адрес в ответе
+        let ip = Self::extract_ip_from_doh_response(&body)?;
+
+        // Подменяем хост на IP и пробуем снова
+        let ip_url = format!("{}://{}/", scheme, ip);
+
+        let start = Instant::now();
+        let test_config = ureq::config::Config::builder()
+            .timeout_global(Some(std::time::Duration::from_secs(7)))
+            .build();
+        let test_agent = ureq::Agent::new_with_config(test_config);
+
+        match test_agent.get(&ip_url)
+            .header("Host", host)
+            .call()
+        {
+            Ok(response) => {
+                let ms = start.elapsed().as_millis();
+                Some((format!("Доступен через DoH (HTTP {}) — DNS провайдера заблокирован!", response.status().as_u16()), Some(ms)))
+            }
+            Err(e2) => {
+                let ms = start.elapsed().as_millis();
+                let err2 = e2.to_string();
+                if err2.contains("timeout") {
+                    let status = if is_bypass_active {
+                        "DNS через DoH ОК, но ТСПУ блокирует (попробуйте другой режим)".to_string()
+                    } else {
+                        "DNS через DoH ОК, но ТСПУ блокирует (запустите обход на Главной)".to_string()
+                    };
+                    Some((status, Some(ms)))
+                } else {
+                    // Какая-то другая ошибка через DoH — TLS mismatch и т.д., это нормально для IP-подключения
+                    // Значит DoH работает, DNS провайдера заблокирован
+                    Some(("DNS провайдера заблокирован (DoH резолвинг ОК — нажмите «Настроить DNS»)".to_string(), Some(ms)))
+                }
+            }
+        }
+    }
+
+    /// Извлекаем первый IP из JSON-ответа DoH (формат Cloudflare dns-json)
+    fn extract_ip_from_doh_response(json: &str) -> Option<String> {
+        // Ищем паттерн "data":"<IP>" в ответе — простой парсинг без serde
+        for part in json.split("\"data\":\"") {
+            if let Some(end) = part.find('"') {
+                let candidate = &part[..end];
+                // Проверяем что это IPv4 адрес
+                if candidate.split('.').count() == 4
+                    && candidate.split('.').all(|s| s.parse::<u8>().is_ok())
+                {
+                    return Some(candidate.to_string());
+                }
+            }
+        }
+        None
     }
 }

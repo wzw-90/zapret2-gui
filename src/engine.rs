@@ -121,11 +121,9 @@ impl EngineManager {
 
         for (display_name, proc_name) in suspicious_processes {
             if let Ok(output) = silent_command("taskkill").args(["/F", "/IM", proc_name]).output() {
-                if output.status.success() {
-                    let name_str = display_name.to_string();
-                    if !terminated.contains(&name_str) {
-                        terminated.push(name_str);
-                    }
+                let name_str = display_name.to_string();
+                if output.status.success() && !terminated.contains(&name_str) {
+                    terminated.push(name_str);
                 }
             }
         }
@@ -173,9 +171,10 @@ impl EngineManager {
             cmd.arg(&log_file_arg);
 
             if let Ok(file_out) = std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(&log_path) {
-                if let Ok(file_err) = file_out.try_clone() {
-                    cmd.stdout(std::process::Stdio::from(file_out));
-                    cmd.stderr(std::process::Stdio::from(file_err));
+                let file_err = file_out.try_clone().ok();
+                cmd.stdout(std::process::Stdio::from(file_out));
+                if let Some(err_handle) = file_err {
+                    cmd.stderr(std::process::Stdio::from(err_handle));
                 }
             }
         } else {
